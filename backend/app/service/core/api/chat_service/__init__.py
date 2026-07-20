@@ -6,11 +6,12 @@ from .session_service import (
     update_session_name,
     write_chat_to_db,
 )
-from .tool_service import convert_chart, rag_look
+from .tool_service import convert_chart, rag_look, LiuNianResult
 from .workflow import (
     adjust_format,
     agent_plan,
     deduplicate_memory_global,
+    enrich_memory_with_chart_rag,
     final_answer,
     middle_json_model,
     process_actions,
@@ -23,6 +24,7 @@ __all__ = [
     "agent_plan",
     "convert_chart",
     "deduplicate_memory_global",
+    "enrich_memory_with_chart_rag",
     "final_answer",
     "generate_session_name",
     "get_redis_client",
@@ -32,5 +34,6 @@ __all__ = [
     "reflection",
     "total_analysis",
     "update_session_name",
+    "LiuNianResult",
     "write_chat_to_db",
 ]

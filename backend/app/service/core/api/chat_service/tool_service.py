@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from dotenv import load_dotenv
@@ -12,15 +14,12 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
-from .prompts import BAZI_AGENT_SYSTEM_PROMPT
-from .schemas import ToolExecution
+from prompts import BAZI_AGENT_SYSTEM_PROMPT
+from schemas import ToolExecution
 
 load_dotenv()
 
-try:
-    from app.service.core.api.retrieval import retrieve_content
-except ImportError:
-    from backend.app.service.core.api.retrieval import retrieve_content
+from backend.app.service.core.api.retrieval import retrieve_content
 
 from backend.app.tools.Calcucation import BaziResult
 from backend.app.tools.LunarTime import ConvertLunar
@@ -34,9 +33,9 @@ except ImportError:  # pragma: no cover
 
 
 @tool("ConvertLunar")
-def convert_lunar_tool() -> str:
+def convert_lunar_tool(year, month, day) -> str:
     """获取农历日期、生肖和干支等信息。"""
-    result = ConvertLunar()
+    result = ConvertLunar(year, month, day)
     return _serialize_tool_result(result)
 
 
@@ -71,56 +70,95 @@ def _serialize_tool_result(result: Any) -> str:
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
-def rag_look(question: str) -> list[dict[str, Any]]:
-    """检索本地资料，始终返回结构化列表。"""
-    if not question or not question.strip():
-        return []
+def _deserialize_json_like(value: Any) -> Any:
+    """把工具返回的 JSON 字符串还原为结构化对象，避免最终提示词二次转义。"""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text or text[0] not in "[{":
+        return value
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return value
 
-    raw_result = retrieve_content("三命通会的结果", question)
+
+def _parse_rag_request(
+        request: str | Mapping[str, Any],
+        question: str | None = None,
+) -> tuple[str, str]:
+    """兼容结构化动作参数和旧版单字符串参数。"""
+    if question is not None:
+        index_name = str(request).strip()
+        query = question.strip()
+        if not index_name or not query:
+            raise ValueError("RAG 的 indexNames 和 question 均不能为空")
+        return index_name, query
+
+    if isinstance(request, Mapping):
+        index_name = str(request.get("indexNames", "")).strip()
+        query = str(request.get("question", "")).strip()
+        if not index_name or not query:
+            raise ValueError("本地文档搜索参数必须包含 indexNames 和 question")
+        return index_name, query
+
+    text = str(request or "").strip()
+    if not text:
+        raise ValueError("本地文档搜索参数不能为空")
+
+    # 新版规划器会把参数对象编码为 JSON 字符串。
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, Mapping):
+        return _parse_rag_request(parsed)
+
+    # 兼容少量旧格式：indexNames=... question=...
+    index_match = re.search(r"indexNames\s*=\s*[\"']?([^,，\s\"']+)", text)
+    question_match = re.search(r"question\s*=\s*[\"']?(.+?)[\"']?$", text)
+    if index_match and question_match:
+        return index_match.group(1).strip(), question_match.group(1).strip()
+
+    # 旧调用只有关键词时，默认查《三命通会》，至少不会再因缺参直接失败。
+    return "三命通会的结果", text
+
+
+TIANGAN = "甲乙丙丁戊己庚辛壬癸"
+DIZHI = "子丑寅卯辰巳午未申酉戌亥"
+
+
+def year_ganzhi(year: int) -> str:
+    # 1984 年为甲子年
+    offset = year - 1984
+    return TIANGAN[offset % 10] + DIZHI[offset % 12]
+
+
+def LiuNianResult(start_year: int, end_year: int) -> list[dict]:
+    return [
+        {
+            "year": year,
+            "ganzhi": year_ganzhi(year),
+        }
+        for year in range(start_year, end_year + 1)
+    ]
+
+
+def rag_look(
+        indexNames: str | Mapping[str, Any],
+        question: str | None = None,
+) -> list[dict[str, Any]]:
+    """检索本地资料；兼容旧版关键字参数和新版结构化单参数。"""
+    index_name, query = _parse_rag_request(indexNames, question)
+    logger.info("执行本地资料检索：index=%s, question=%s", index_name, query)
+    raw_result = retrieve_content(indexNames=index_name, question=query)
     if not raw_result:
         return []
-
-    if isinstance(raw_result, dict):
-        items = [raw_result]
-    elif isinstance(raw_result, tuple) and raw_result:
-        # 兼容 retrieve_content 返回 (results, metadata) 的情况。
-        primary = raw_result[0]
-        if isinstance(primary, dict):
-            items = [primary]
-        elif isinstance(primary, (list, tuple)):
-            items = list(primary)
-        else:
-            items = [primary]
-    elif isinstance(raw_result, (list, tuple)):
-        items = list(raw_result)
-    else:
-        items = [raw_result]
-
-    normalized: list[dict[str, Any]] = []
-    for item in items:
-        if isinstance(item, dict):
-            normalized.append(
-                {
-                    "id": item.get("id"),
-                    "document_name": item.get("document_name", ""),
-                    "content_with_weight": item.get("content_with_weight", ""),
-                    "score": item.get("score") or item.get("weight"),
-                }
-            )
-        else:
-            normalized.append(
-                {
-                    "id": None,
-                    "document_name": "",
-                    "content_with_weight": str(item),
-                    "score": None,
-                }
-            )
-    return normalized
+    return raw_result
 
 
 def convert_chart(user_input: str, *, max_rounds: int = 3) -> dict[str, Any]:
-    """执行排盘 Agent，并将工具结果和模型总结一起返回。"""
+    """执行排盘 Agent，并将完整、结构化工具结果和模型总结一起返回。"""
     if not user_input or not user_input.strip():
         raise ValueError("user_input 不能为空")
 
@@ -167,9 +205,10 @@ def convert_chart(user_input: str, *, max_rounds: int = 3) -> dict[str, Any]:
                 handler = BAZI_TOOL_MAP.get(tool_name)
                 if handler is None:
                     raise ValueError(f"未知工具：{tool_name}")
-                result = handler(tool_args)
-                execution.result = result
-                tool_content = result
+                raw_result = handler(tool_args)
+                # ToolMessage 仍使用字符串；memory 中保留结构化对象供最终模型读取。
+                execution.result = _deserialize_json_like(raw_result)
+                tool_content = raw_result
             except Exception as exc:
                 execution.error = str(exc)
                 tool_content = f"工具调用失败：{exc}"
