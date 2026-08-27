@@ -46,7 +46,7 @@ class ESConnection():
         logger.info(f"Connecting to Elasticsearch at {ES_HOST}")
         self.es = Elasticsearch(
             [ES_HOST],  # Elasticsearch URL
-            basic_auth=("elastic", "infini_rag_flow"),  # 用户名和密码
+            basic_auth=("elastic", "admin123"),  # 用户名和密码
             verify_certs=False,  # 禁用 SSL 证书验证
             timeout=600
         )
@@ -144,7 +144,6 @@ class ESConnection():
             operations.append(
                 {"index": {"_index": indexName, "_id": meta_id}})
             operations.append(d_copy)
-
         res = []
         for _ in range(ATTEMPT_TIME):
             try:

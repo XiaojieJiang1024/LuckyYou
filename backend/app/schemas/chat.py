@@ -1,10 +1,29 @@
-from pydantic import BaseModel
+﻿from pydantic import BaseModel
 from typing import List
+
+##################################
+# 用户登录/注册（用户名 → UUID）
+##################################
+
+class LoginResponse(BaseModel):
+    user_uuid: str
+    username: str
+    status: str
+    message: str
+
+##################################
+# Token 认证基类
+##################################
+
+class TokenRequest(BaseModel):
+    token: str  # user_uuid
 
 ##################################
 # 创建一个新的对话 Session
 ##################################
 
+class CreateSessionRequest(TokenRequest):
+    pass
 
 # 定义响应模型
 class SessionResponse(BaseModel):
@@ -13,7 +32,7 @@ class SessionResponse(BaseModel):
     message: str
 
 ##################################
-# 基于用户发送的 message，后端检索并返回相关文档
+# 基于用户发送的 message，后端检索并返回相关文档。
 ##################################
 
 # 请求体模型

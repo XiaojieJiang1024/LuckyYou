@@ -1,7 +1,7 @@
 from typing import Any
 
-from app.service.core.rag.nlp.search_v2 import Dealer
-from app.service.core.rag.utils.es_conn import ESConnection
+from backend.app.service.core.rag.nlp.search_v2 import Dealer
+from backend.app.service.core.rag.utils.es_conn import ESConnection
 
 import json
 

@@ -13,10 +13,12 @@ from typing import List, Dict, Any
 def dummy(prog=None, msg=""):
     pass
 
+
 def parse(file_path):
     # 使用自定义的 PDF 解析器
     result = chunk(file_path, callback=dummy)
     return result
+
 
 def batch_generate_embeddings(texts: List[str], batch_size: int = 10) -> List[List[float]]:
     """
@@ -37,6 +39,7 @@ def batch_generate_embeddings(texts: List[str], batch_size: int = 10) -> List[Li
         print(f"批量生成向量失败: {e}")
         return []
 
+
 def process_items(items: List[Dict[str, Any]], file_name: str, index_name: str) -> List[Dict[str, Any]]:
     """
     批量处理数据项
@@ -54,7 +57,7 @@ def process_items(items: List[Dict[str, Any]], file_name: str, index_name: str) 
         texts = [item["content_with_weight"] for item in items]
         # 批量生成向量
         embeddings = batch_generate_embeddings(texts)
-        
+
         # 处理每个数据项
         results = []
         for item, embedding in zip(items, embeddings):
@@ -80,7 +83,7 @@ def process_items(items: List[Dict[str, Any]], file_name: str, index_name: str) 
             d["title_tks"] = item["title_tks"]
             d["doc_id"] = xxhash.xxh64(file_name.encode("utf-8")).hexdigest()
             d["docnm"] = file_name
-            
+
             # 将嵌入向量存储到字典中
             d[f"q_{len(embedding)}_vec"] = embedding
 
@@ -91,6 +94,7 @@ def process_items(items: List[Dict[str, Any]], file_name: str, index_name: str) 
     except Exception as e:
         print(f"process_items error: {e}")
         return []
+
 
 def execute_insert_process(file_path: str, file_name: str, index_name: str):
     """
@@ -127,34 +131,34 @@ def execute_insert_process(file_path: str, file_name: str, index_name: str):
         print(f"Failed to insert documents into ES: {e}")
         raise
 
+
 # 测试代码
 if __name__ == "__main__":
-    base_dir = Path(__file__).resolve().parent
-    print(":::")
+    base_dir = Path(__file__).resolve().parent.parent.parent
+    # print(":::")
     # file_path = "/mnt/d/wsl/project/gsk-poc/storage/file/【兴证电子】世运电路2023中报点评.pdf"
-    print(base_dir)
-    # session_id = "40e2743ccffa4207"
-    # output_file = "/mnt/d/wsl/project/gsk-poc/storage/output/result.json"
-    #
-    # # 如果本地文件不存在，则解析文件并保存结果
-    # if not os.path.exists(output_file):
-    #     documents = parse(file_path)
-    #
-    #     # 批量处理文档
-    #     result = process_items(documents, file_path, session_id)
-    #
-    #     # 将结果保存到本地文件
-    #     os.makedirs(os.path.dirname(output_file), exist_ok=True)
-    #     with open(output_file, "w", encoding="utf-8") as f:
-    #         json.dump(result, f, ensure_ascii=False, indent=4)
-    #     print(f"结果已保存到本地文件: {output_file}")
-    # else:
-    #     # 如果本地文件存在，则从文件中读取结果
-    #     with open(output_file, "r", encoding="utf-8") as f:
-    #         result = json.load(f)
-    #     print(f"从本地文件加载结果: {output_file}")
-    #
-    # # 创建 ESConnection 的实例并插入数据
-    # es_connection = ESConnection()
-    # es_connection.insert(documents=result, indexName="世运电路2023中报点评")
+    file_path = os.path.join(base_dir, "files", "三命通会.pdf")
+    output_path = os.path.join(base_dir, "files", "res.json")
+    # file_path = os.path.join(base_dir, "files", "滴天髓.txt")
+    # output_path = os.path.join(base_dir, "files", "result.json")
+    # print(base_dir)
+    session_id = "40e2743ccffa4207"
+    # session_id = "20e2743ccffa4207"
+    output_file = output_path
+    if not os.path.exists(output_file):
+        documents = parse(file_path)
+        result = process_items(documents, file_path, session_id)
+        os.makedirs(os.path.dirname(output_file), exist_ok=True)
+        with open(output_file, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=4)
+        print(f"结果已保存到本地文件: {output_file}")
+    else:
+        with open(output_file, "r", encoding="utf-8") as f:
+            result = json.load(f)
+        print(f"从本地文件加载结果: {output_file}")
+
+    # 创建 ESConnection 的实例并插入数据
+    es_connection = ESConnection()
+    es_connection.insert(documents=result, indexName="三命通会的结果")
+    # es_connection.insert(documents=result, indexName="滴天髓的结果")
 

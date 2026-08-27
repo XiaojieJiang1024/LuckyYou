@@ -1,6 +1,6 @@
 from sqlalchemy import Column, String, TIMESTAMP
 from sqlalchemy.sql import func
-from models.base import Base
+from backend.app.models.base import Base
 
 class Session(Base):
     __tablename__ = 'sessions'

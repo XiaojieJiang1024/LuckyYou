@@ -1,100 +1,139 @@
+from http import HTTPStatus
+
 from openai import OpenAI
 import dashscope
 import numpy as np
-from typing import List
+from typing import List, Sequence
 
 import os
 from dotenv import load_dotenv
 
 load_dotenv()
 
-
-def get_chat_completion_block(session_id, question, references):
+def get_keyword_context(
+    text: str,
+    keywords: list[str],
+    radius: int = 80,
+) -> tuple[str, list[str]]:
     """
-    结合知识库内容生成回答，并在回答中标注引用来源。
+    返回第一个命中关键词附近的上下文。
 
-    :param question: 用户问题
-    :param references: 知识库内容，格式为 [{"id": 1, "content": "..."}, ...]
-    :return: 模型的回答
+    如果没有命中关键词，则返回文本开头。
     """
-    try:
+    matched_keywords = [
+        keyword
+        for keyword in keywords
+        if keyword and keyword in text
+    ]
 
-        # 初始化 OpenAI 客户端
-        client = OpenAI(
-            api_key=os.getenv("OPENAI_API_KEY"),
-            base_url=os.getenv("OPENAI_BASE_URL")
-        )
-        # 格式化参考内容
-        formatted_references = "\n".join([f"[{ref['id']}] {ref['content']}" for ref in references])
+    if not matched_keywords:
+        return text[:160], []
 
-        # 构造提示词
+    positions = [
+        (text.find(keyword), keyword)
+        for keyword in matched_keywords
+    ]
+    position, keyword = min(positions, key=lambda item: item[0])
 
-        # 调用模型生成回答
-        completion = client.chat.completions.create(
-            model=os.getenv("OPENAI_MODEL"),
-            messages=[{"role": "user", "content": question}],
-            stream=False,
-        )
+    start = max(0, position - radius)
+    end = min(
+        len(text),
+        position + len(keyword) + radius,
+    )
 
-        return completion.choices[0].message.content
-
-    except Exception as e:
-        return f"Error: {str(e)}"
+    return text[start:end], matched_keywords
 
 
 def rerank_similarity(query, texts):
     api_key = os.getenv("DASHSCOPE_API_KEY")
+    if not api_key:
+        raise RuntimeError("缺少环境变量 DASHSCOPE_API_KEY")
+
     texts = list(texts)
 
-    # === 重排前：输入顺序（按 sres.ids 排序） ===
-    print(f"\n[rerank_similarity] query={query[:60]!r} n_texts={len(texts)}")
-    print(f"[rerank_similarity] 重排前（输入顺序）:")
-    for i, t in enumerate(texts):
-        print(f"  texts[{i}]: {t[:60]!r}")
+    related_keywords = [
+        query,
+    ]
 
-    # 直接调 DashScope rerank,用 result.index 回填到原序数组
+    # print(
+    #     f"\n[rerank_similarity] "
+    #     f"query={query!r} "
+    #     f"n_texts={len(texts)}"
+    # )
+
+    # 重排前
+    print("[rerank_similarity] 重排前（输入顺序）:")
+
+    for index, text in enumerate(texts):
+        context, matched = get_keyword_context(
+            text=text,
+            keywords=related_keywords,
+            radius=80,
+        )
+
+        # print(
+        #     f"  texts[{index}]: "
+        #     f"length={len(text)} "
+        #     f"matched={matched} "
+        #     f"context={context!r}"
+        # )
+
     resp = dashscope.TextReRank.call(
-        model="gte-rerank",
+        model="qwen3-rerank",
         top_n=len(texts),
         query=query,
         documents=texts,
         api_key=api_key,
     )
 
-    scores = np.zeros(len(texts), dtype=float)
-    for r in resp.output.results:
-        scores[r.index] = r.relevance_score
+    if not getattr(resp, "output", None):
+        raise RuntimeError(
+            f"DashScope rerank 调用失败：{resp}"
+        )
 
-    # === 重排后：按 rerank 分数降序的新排名 ===
-    print(f"[rerank_similarity] 重排后（按 rerank 分数降序）:")
-    for rank, r in enumerate(resp.output.results):
-        snippet = texts[r.index][:60]
-        print(f"  rank {rank}: orig_idx={r.index}  score={r.relevance_score:.4f}  text={snippet!r}")
-    print(f"[rerank_similarity] 对齐后 scores（与 texts 同序）={np.round(scores, 4).tolist()}\n")
+    scores = np.zeros(len(texts), dtype=float)
+
+    for result in resp.output.results:
+        scores[result.index] = result.relevance_score
+
+    # 重排后
+    # print("[rerank_similarity] 重排后（按 rerank 分数降序）:")
+
+    for rank, result in enumerate(resp.output.results):
+        text = texts[result.index]
+
+        context, matched = get_keyword_context(
+            text=text,
+            keywords=related_keywords,
+            radius=100,
+        )
+
+        exact_match = query in text
+
+        # print(
+        #     f"  rank={rank} "
+        #     f"orig_idx={result.index} "
+        #     f"score={result.relevance_score:.4f} "
+        #     f"exact_match={exact_match} "
+        #     f"matched={matched} "
+        #     f"context={context!r}"
+        # )
+
+    # print(
+    #     "[rerank_similarity] 对齐后 scores="
+    #     f"{np.round(scores, 4).tolist()}\n"
+    # )
 
     return scores, None
 
 
 def generate_embedding(text: str | List[str], api_key: str = None, base_url: str = None,
-                       model_name: str = "text-embedding-v3", dimensions: int = 1024, encoding_format: str = "float",
+                       model_name: str = "text-embedding-v3",
+                       dimensions: int = 1024,
+                       encoding_format: str = "float",
                        max_batch_size: int = 10):
-    """
-    生成文本的向量嵌入
-    
-    Args:
-        text: 单个文本或文本列表
-        api_key: API密钥
-        base_url: API基础URL
-        model_name: 模型名称
-        dimensions: 向量维度
-        encoding_format: 编码格式
-        max_batch_size: 最大批量大小，默认为10（阿里云DashScope限制）
-    
-    Returns:
-        单个文本时返回向量，文本列表时返回向量列表
-    """
-    base_url = os.getenv("OPENAI_BASE_URL")
-    api_key = os.getenv("OPENAI_API_KEY")
+    api_key = os.getenv("DASHSCOPE_API_KEY")
+    base_url = os.getenv("DASHSCOPE_BASE_URL")
 
     # 初始化 OpenAI 客户端
     client = OpenAI(
@@ -154,5 +193,5 @@ if __name__ == "__main__":
     ]
     session_id = "sd"
 
-    response = get_chat_completion_block(session_id, question, references)
-    print(response)
+    # response = get_chat_completion_block(session_id, question, references)
+    # print(response)

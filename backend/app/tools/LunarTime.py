@@ -8,7 +8,7 @@ lunar = solar.getLunar()
 
 
 
-def ConvertLunar(year=now_time.year, month=now_time.month, day=now_time.day):
+def ConvertLunar(year, month, day):
     solar = Solar.fromYmd(year, month, day)
     lunar = solar.getLunar()
     lunar_time = lunar.toFullString()

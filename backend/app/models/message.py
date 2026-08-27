@@ -1,7 +1,7 @@
 from sqlalchemy import Column, String, Text, TIMESTAMP, Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
-from models.base import Base
+from backend.app.models.base import Base
 
 class Message(Base):
     __tablename__ = "messages"

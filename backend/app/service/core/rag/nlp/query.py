@@ -17,9 +17,9 @@
 import logging
 import json
 import re
-from service.core.rag.utils.doc_store_conn import MatchTextExpr
+from backend.app.service.core.rag.utils.doc_store_conn import MatchTextExpr
 
-from service.core.rag.nlp import rag_tokenizer, term_weight, synonym
+from backend.app.service.core.rag.nlp import rag_tokenizer, term_weight, synonym
 
 
 class FulltextQueryer:

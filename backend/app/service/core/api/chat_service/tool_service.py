@@ -6,6 +6,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
+from datetime import date
 from typing import Any, Callable
 
 from dotenv import load_dotenv
@@ -14,8 +15,12 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
-from prompts import BAZI_AGENT_SYSTEM_PROMPT
-from schemas import ToolExecution
+try:
+    from .prompts import BAZI_AGENT_SYSTEM_PROMPT
+    from .schemas import ToolExecution
+except ImportError:  # 兼容直接运行当前目录脚本
+    from prompts import BAZI_AGENT_SYSTEM_PROMPT
+    from schemas import ToolExecution
 
 load_dotenv()
 
@@ -32,10 +37,28 @@ except ImportError:  # pragma: no cover
     logger = logging.getLogger(__name__)
 
 
+def _coerce_date_component(value: Any, field_name: str) -> int:
+    """将模型工具参数安全转换为整数，拒绝布尔值、小数和空字符串。"""
+
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} 必须为整数")
+    if isinstance(value, int):
+        return value
+
+    text = str(value).strip()
+    if not re.fullmatch(r"[+-]?\d+", text):
+        raise ValueError(f"{field_name} 必须为整数，当前值为 {value!r}")
+    return int(text)
+
+
 @tool("ConvertLunar")
 def convert_lunar_tool(year, month, day) -> str:
     """获取农历日期、生肖和干支等信息。"""
-    result = ConvertLunar(year, month, day)
+    year_value = _coerce_date_component(year, "year")
+    month_value = _coerce_date_component(month, "month")
+    day_value = _coerce_date_component(day, "day")
+    date(year_value, month_value, day_value)
+    result = ConvertLunar(year_value, month_value, day_value)
     return _serialize_tool_result(result)
 
 

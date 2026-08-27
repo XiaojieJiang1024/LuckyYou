@@ -49,10 +49,22 @@ def BaziResult(gender, birth_day, birth_hour):
     # shensha = res.get('szshensha')
     # print(shensha)
     shensha = res.get('szshensha')
+    dayun = res.get('dayun')
+    qiyunsui = res.get("qiyunsui")
+    jiaoyun = res.get("jiaoyun")
     final = []
     for i in range(0, 8, 2):
         final.append(bz[str(i)] + bz[str(i + 1)])
     for index in range(len(final)):
         final[index] = str(final[index]) + str(shensha[index])
 
-    return final
+    return {
+        "four_pillars": final,
+        "year_pillar": final[0],
+        "month_pillar": final[1],
+        "day_pillar": final[2][:2],
+        "hour_pillar": final[3][:2],
+        "dayun": dayun,
+        "qiyunsui": qiyunsui,
+        "jiaoyun": jiaoyun,
+    }

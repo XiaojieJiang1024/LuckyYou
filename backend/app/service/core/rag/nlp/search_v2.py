@@ -1,28 +1,14 @@
-#
-#  Copyright 2024 The InfiniFlow Authors. All Rights Reserved.
-#
-#  Licensed under the Apache License, Version 2.0 (the "License");
-#  you may not use this file except in compliance with the License.
-#  You may obtain a copy of the License at
-#
-#      http://www.apache.org/licenses/LICENSE-2.0
-#
-#  Unless required by applicable law or agreed to in writing, software
-#  distributed under the License is distributed on an "AS IS" BASIS,
-#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-#  See the License for the specific language governing permissions and
-#  limitations under the License.
-#
 import logging
 import re
 from dataclasses import dataclass
 
-from .....service.core.rag.settings import TAG_FLD, PAGERANK_FLD
-from .....service.core.rag.utils import rmSpace
-from .....service.core.rag.nlp import rag_tokenizer, query
+from backend.app.service.core.rag.utils.es_conn import TAG_FLD, PAGERANK_FLD
+from backend.app.service.core.rag.utils import rmSpace
+from backend.app.service.core.rag.nlp import rag_tokenizer, query
 import numpy as np
-from .....service.core.rag.utils.doc_store_conn import DocStoreConnection, MatchDenseExpr, FusionExpr, OrderByExpr
-from .....service.core.rag.nlp.model import generate_embedding, rerank_similarity
+from backend.app.service.core.rag.utils.doc_store_conn import DocStoreConnection, MatchDenseExpr, FusionExpr, OrderByExpr
+from backend.app.service.core.rag.nlp.model import generate_embedding, rerank_similarity
+
 
 def index_name(uid): return f"{uid}"
 
@@ -31,6 +17,45 @@ class Dealer:
     def __init__(self, dataStore: DocStoreConnection):
         self.qryr = query.FulltextQueryer()
         self.dataStore = dataStore
+
+    @staticmethod
+    def _normalize_exact_text(text: str) -> str:
+        """用于精确短语匹配：移除空白和常见中英文标点。"""
+        if not text:
+            return ""
+        return re.sub(
+            r"[\s，。；：、！？,.!?;:'\"“”‘’（）()\[\]【】]+",
+            "",
+            text,
+        )
+
+    @staticmethod
+    def _extract_exact_entry(content: str, question: str) -> str:
+        """
+        从包含多个“某日某时”条目的大 chunk 中提取查询对应的单独条目。
+        """
+        if not content or not question:
+            return content
+
+        separator = r"[\s，。；：、！？,.!?;:'\"“”‘’（）()\[\]【】]*"
+        exact_pattern = re.compile(
+            separator.join(re.escape(char) for char in question)
+        )
+        matched = exact_pattern.search(content)
+        if not matched:
+            return content
+
+        heavenly_stems = "甲乙丙丁戊己庚辛壬癸"
+        earthly_branches = "子丑寅卯辰巳午未申酉戌亥"
+        next_entry_pattern = re.compile(
+            rf"[{heavenly_stems}][{earthly_branches}]日"
+            rf"[{heavenly_stems}][{earthly_branches}]时"
+        )
+        next_entry = next_entry_pattern.search(content, matched.end())
+
+        end = next_entry.start() if next_entry else len(content)
+        extracted = content[matched.start():end].strip()
+        return extracted or content
 
     @dataclass
     class SearchResult:
@@ -318,23 +343,105 @@ class Dealer:
         ranks["total"] = sres.total
 
 
-        # 前 RERANK_PAGE_LIMIT 页才做 rerank,后续翻页直接按召回顺序返回
+        # 精确短语匹配必须在分页截断之前完成。
+        # 例如查询“丙辰日庚寅时”时，只要候选 chunk 的正文完整包含该短语，
+        # 就应优先于仅语义相似的“丙子日庚寅时”等结果。
+        normalized_question = self._normalize_exact_text(question)
+        exact_match_flags = np.array([
+            1 if normalized_question
+            and normalized_question in self._normalize_exact_text(
+                sres.field[chunk_id].get("content_with_weight", "")
+            )
+            else 0
+            for chunk_id in sres.ids
+        ], dtype=int)
+
+        exact_match_ids = [
+            sres.ids[i]
+            for i, matched in enumerate(exact_match_flags)
+            if matched
+        ]
+        # logging.warning(
+        #     "[Dealer.retrieval v3-active] module=%s question=%r "
+        #     "candidates=%d exact_count=%d exact_ids=%s",
+        #     __file__,
+        #     question,
+        #     len(sres.ids),
+        #     len(exact_match_ids),
+        #     exact_match_ids[:10],
+        # )
+
+        # 针对当前问题做完整断语诊断。这个检查直接读取 Elasticsearch
+        # 返回的原始 content_with_weight，不依赖 reranker 的截断输出。
+        expected_full_text = (
+            "丙辰日庚寅时，生寅午戌未年月，妻贤子孝，富贵双全。"
+            "申子，行北运，大贵。酉丑，富。"
+        )
+        normalized_expected_full_text = self._normalize_exact_text(
+            expected_full_text
+        )
+
+        for exact_id in exact_match_ids:
+            raw_content = sres.field[exact_id].get(
+                "content_with_weight", ""
+            )
+            normalized_raw_content = self._normalize_exact_text(raw_content)
+            full_sentence_match = (
+                normalized_expected_full_text in normalized_raw_content
+            )
+            extracted_entry = self._extract_exact_entry(
+                raw_content,
+                question,
+            )
+
+            # logging.warning(
+            #     "[Dealer.retrieval full-sentence-check-v5] "
+            #     "chunk_id=%s phrase_match=True full_sentence_match=%s "
+            #     "raw_length=%d extracted=%r",
+            #     exact_id,
+            #     full_sentence_match,
+            #     len(raw_content),
+            #     extracted_entry,
+            # )
+
+        # 前 RERANK_PAGE_LIMIT 页才做 rerank，后续翻页直接按召回顺序返回。
         if page <= RERANK_PAGE_LIMIT and sres.total > 0:
             print("重排模型。。。。")
             sim, tsim, vsim = self.rerank_by_model(
                 sres, question, 1 - vector_similarity_weight,
                 vector_similarity_weight,
-                rank_feature=rank_feature)
-            idx = np.argsort(sim * -1)[(page - 1) * page_size:page * page_size]
+                rank_feature=rank_feature
+            )
+
+            # 先按是否完整命中查询短语排序，再按 rerank 分数排序。
+            # 不修改原始 similarity，避免返回给上层的分数失真。
+            ordered_idx = sorted(
+                range(len(sres.ids)),
+                key=lambda i: (exact_match_flags[i], float(sim[i])),
+                reverse=True,
+            )
+            start = (page - 1) * page_size
+            idx = ordered_idx[start:start + page_size]
         else:
-            sim = tsim = vsim = [1] * len(sres.ids)
-            idx = list(range(len(sres.ids)))
+            sim = tsim = vsim = np.ones(len(sres.ids), dtype=float)
+            ordered_idx = sorted(
+                range(len(sres.ids)),
+                key=lambda i: exact_match_flags[i],
+                reverse=True,
+            )
+            if page <= RERANK_PAGE_LIMIT:
+                start = (page - 1) * page_size
+                idx = ordered_idx[start:start + page_size]
+            else:
+                idx = ordered_idx
 
         dim = len(sres.query_vector)
         vector_column = f"q_{dim}_vec"
         zero_vector = [0.0] * dim
         for i in idx:
-            if sim[i] < similarity_threshold:
+            # 完整包含查询短语的 chunk 不受通用相似度阈值过滤。
+            # 否则 reranker 分数偏低时，精确结果仍可能在这里被丢弃。
+            if not exact_match_flags[i] and sim[i] < similarity_threshold:
                 break
             if len(ranks["chunks"]) >= page_size:
                 if aggs:
@@ -345,10 +452,26 @@ class Dealer:
             dnm = chunk.get("docnm_kwd", "")
             did = chunk.get("doc_id", "")
             position_int = chunk.get("position_int", [])
+
+            full_content = chunk["content_with_weight"]
+            result_content = (
+                self._extract_exact_entry(full_content, question)
+                if exact_match_flags[i]
+                else full_content
+            )
+
+            if exact_match_flags[i]:
+                logging.warning(
+                    "[Dealer.retrieval v3-extracted] chunk_id=%s extracted=%r",
+                    id,
+                    result_content,
+                )
+
             d = {
                 "chunk_id": id,
                 "content_ltks": chunk["content_ltks"],
-                "content_with_weight": chunk["content_with_weight"],
+                "content_with_weight": result_content,
+                "full_content_with_weight": full_content,
                 "doc_id": did,
                 "docnm_kwd": dnm,
                 "kb_id": chunk["kb_id"],
@@ -357,6 +480,7 @@ class Dealer:
                 "similarity": sim[i],
                 "vector_similarity": vsim[i],
                 "term_similarity": tsim[i],
+                "exact_match": bool(exact_match_flags[i]),
                 "vector": chunk.get(vector_column, zero_vector),
                 "positions": position_int,
             }
@@ -364,7 +488,7 @@ class Dealer:
                 if id in sres.highlight:
                     d["highlight"] = rmSpace(sres.highlight[id])
                 else:
-                    d["highlight"] = d["content_with_weight"]
+                    d["highlight"] = result_content
             ranks["chunks"].append(d)
             if dnm not in ranks["doc_aggs"]:
                 ranks["doc_aggs"][dnm] = {"doc_id": did, "count": 0}
